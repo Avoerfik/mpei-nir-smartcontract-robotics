@@ -1,11 +1,5 @@
-from .factory import make_client
-from .http_client import HttpSmartContractClient
-from .interface import SmartContractClient
-from .stub import StubSmartContract
+from src.smart_contract.factory import create_smart_contract_client
+from src.smart_contract.interface import SmartContractInterface
 
-__all__ = [
-    "HttpSmartContractClient",
-    "SmartContractClient",
-    "StubSmartContract",
-    "make_client",
-]
+__all__ = ["create_smart_contract_client", "SmartContractInterface"]
+

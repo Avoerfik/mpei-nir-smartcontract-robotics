@@ -1,107 +1,50 @@
-"""Точка входа. Запуск: python -m src.demo
-
-Сценарий для видео (≈20-30 с):
-  1. Подключаются 3 робота и координатор.
-  2. Координатор публикует auction/start со списком задач.
-  3. Роботы публикуют ставки в auction/bids.
-  4. Координатор запускает точный аукцион, печатает назначение.
-  5. Считается SHA-256, вызывается смарт-контракт (по умолчанию — заглушка).
-  6. В логе появляется событие AuctionRegistered.
-"""
-
 import logging
-import time
+from src.models import Task
+from src.robot_agent import RobotNode
+from src.smart_contract.factory import create_smart_contract_client
 
-from .config import Settings
-from .coordinator import Coordinator
-from .models import Task
-from .mqtt_client import MqttBus
-from .robot_agent import RobotAgent
-from .smart_contract import make_client
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(message)s",
-    datefmt="%H:%M:%S",
-)
-log = logging.getLogger("demo")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger(__name__)
 
 
 def main() -> None:
-    settings = Settings()
+    contract = create_smart_contract_client()
 
-    tasks = {
-        1: Task(id=1, name="T1"),
-        2: Task(id=2, name="T2"),
-        3: Task(id=3, name="T3"),
-    }
-    robots = {1: "R1", 2: "R2", 3: "R3"}
-
-    # Матрица эффективностей: у каждого робота свой «профиль»,
-    # поэтому назначение нетривиально.
-    efficiencies = {
-        1: {1: 9.0, 2: 4.0, 3: 2.0},
-        2: {1: 3.0, 2: 8.0, 3: 5.0},
-        3: {1: 6.0, 2: 6.5, 3: 7.5},
-    }
-
-    # 1) роботы
-    buses = {}
-    for rid in robots:
-        bus = MqttBus(
-            settings.mqtt_host,
-            settings.mqtt_port,
-            settings.mqtt_username,
-            settings.mqtt_password,
-            client_id=f"robot-{rid}",
-        )
-        try:
-            bus.connect()
-        except ConnectionRefusedError:
-            log.error(
-                "MQTT broker is not running on %s:%d — start mosquitto first.",
-                settings.mqtt_host,
-                settings.mqtt_port,
-            )
-            raise SystemExit(1)
-        buses[rid] = bus
-        time.sleep(0.2)
-
-    # 2) агенты (подписываются на auction/start)
-    _agents = [
-        RobotAgent(rid, robots[rid], buses[rid], efficiencies[rid])
-        for rid in robots
+    tasks = [
+        Task(task_id="T1", description="Перевозка груза А", energy_required=160.0, time_required=120.0),
+        Task(task_id="T2", description="Осмотр контрольной точки", energy_required=90.0, time_required=70.0),
+        Task(task_id="T3", description="Доставка комплектующих", energy_required=140.0, time_required=100.0),
     ]
 
-    # 3) координатор
-    coord_bus = MqttBus(
-        settings.mqtt_host,
-        settings.mqtt_port,
-        settings.mqtt_username,
-        settings.mqtt_password,
-        client_id="coordinator",
-    )
-    coord_bus.connect()
-    time.sleep(0.3)
+    robots = [
+        RobotNode(robot_id="R1", battery_energy=250.0, speed_factor=1.3, contract=contract),
+        RobotNode(robot_id="R2", battery_energy=240.0, speed_factor=1.1, contract=contract),
+        RobotNode(robot_id="R3", battery_energy=230.0, speed_factor=1.0, contract=contract),
+    ]
 
-    sc = make_client(settings)
-    coordinator = Coordinator(coord_bus, sc, robots, tasks, timeout=1.5)
-    time.sleep(0.2)
+    round_id = "ROUND_001"
+    contract.start_round(round_id, tasks)
 
-    # 4) прогон
-    result = coordinator.run()
+    # Итерации согласования CBAA: роботы сверяются с журналом контракта и разрешают конфликты
+    for step in range(1, len(tasks) + 1):
+        logger.info("--- Итерация согласования %d ---", step)
+        # Имитируем одновременную подачу ставок в начале раунда (сначала R2, затем R1 перебивает)
+        order = [robots[1], robots[0], robots[2]] if step == 1 else robots
+        for robot in order:
+            robot.participate_in_auction(round_id, tasks)
 
-    log.info("=== FINAL ===")
-    log.info("auction_id  = %s", result.auction_id)
-    log.info("total_score = %.3f", result.total_score)
-    for a in result.assignments:
-        log.info("  %s -> %s (%.3f)", a.robot_name, a.task_name, a.value)
+    final_assignments = contract.close_round(round_id)
 
-    # 5) корректное завершение
-    coord_bus.disconnect()
-    for bus in buses.values():
-        bus.disconnect()
+    logger.info("=== ИТОГИ АУКЦИОНА В СМАРТ-КОНТРАКТЕ ===")
+    task_map = {t.task_id: t for t in tasks}
+    robot_map = {r.robot_id: r for r in robots}
+
+    for task_id, assignment in final_assignments.items():
+        logger.info("Задача %s -> Робот %s (ставка = %.4f)", task_id, assignment.robot_id, assignment.bid_value)
+        robot = robot_map[assignment.robot_id]
+        robot.execute_and_report(round_id, task_map[task_id])
 
 
 if __name__ == "__main__":
     main()
+

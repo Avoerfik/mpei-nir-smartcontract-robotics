@@ -1,15 +1,16 @@
-from ..config import Settings
-from .http_client import HttpSmartContractClient
-from .interface import SmartContractClient
-from .stub import StubSmartContract
+from src.config import Config
+from src.smart_contract.http_client import HttpSmartContractClient
+from src.smart_contract.interface import SmartContractInterface
+from src.smart_contract.stub import StubSmartContractClient
 
 
-def make_client(settings: Settings) -> SmartContractClient:
-    if settings.use_stub:
-        return StubSmartContract(settings.stub_path)
-    return HttpSmartContractClient(
-        base_url=settings.sc_api_url,
-        address=settings.sc_address,
-        chain_id=settings.sc_chain_id,
-        token=settings.sc_api_token,
-    )
+def create_smart_contract_client(config: Config | None = None) -> SmartContractInterface:
+    cfg = config or Config()
+    if cfg.smart_contract_mode.lower() == "http" and cfg.smart_contract_api_url:
+        return HttpSmartContractClient(
+            api_url=cfg.smart_contract_api_url,
+            contract_address=cfg.smart_contract_address,
+            api_token=cfg.smart_contract_api_token,
+        )
+    return StubSmartContractClient()
+
